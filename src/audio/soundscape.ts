@@ -1,6 +1,6 @@
 import type { Breath } from '../lib/breath'
+import { createNoise, renderDrone, renderPreview, renderShatter } from './render'
 
-const DRONE_NOTES = [110, 164.81, 220.6, 277.18]
 /**
  * Phone speakers barely reproduce anything under about 400Hz, which is where the
  * drone lives. On phones these soft, pure tones sit an octave or two above it.
@@ -10,67 +10,76 @@ const PHONE_NOTES = [441.2, 554.37, 659.25]
 /** Seconds between control changes. The ramps in between keep it seamless. */
 const UPDATE_INTERVAL = 0.08
 
-const CHIME_NOTES = [554.37, 830.61, 1108.73]
-const CHIME_PANS = [-0.8, 0.8, 0]
+/**
+ * Seconds of sound queued ahead. The browser default is around 0.01, which runs
+ * dry whenever the page is busy drawing. Nothing here needs to be that prompt.
+ */
+const LATENCY = 0.15
 
-/** A panner lowers a centred mono sound by 3dB. This puts it back. */
-const CENTER_GAIN = Math.SQRT2
-
-/** How far the drone voices wander to each side, from 0 to 1. */
-const DRONE_WIDTH = 0.75
-
-const NOISE_RATE = 44_100
-
-function createNoise() {
-  const samples = new Float32Array(NOISE_RATE * 3)
-  for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1
-  return samples
-}
+/** A centred and a wide version of one sound, for speakers and headphones. */
+type Pair<T> = { center: T; wide: T }
 
 /**
  * Generated ambient sound: a drone that opens on the inhale, plus soft air.
  *
- * With headphone mode off everything is centred, which suits speakers. With it on the
- * drone drifts around the listener, the air spreads out with each exhale and
- * the shatter flies past both ears.
+ * With headphone mode off everything is centred, which suits speakers. With it
+ * on the drone drifts around the listener, the air spreads out with each exhale
+ * and the shatter flies past both ears.
  */
 export class Soundscape {
-  private context: AudioContext | null = null
-  private master!: GainNode
-  private filter!: BiquadFilterNode
+  private context: AudioContext
+  private master: GainNode
+  private filter: BiquadFilterNode
+  private air: GainNode
+  private airFilter: BiquadFilterNode
+  private airLevels: Pair<GainNode>
+  private droneLevels: Pair<GainNode>
   private phoneTones: GainNode | null = null
+  private shatterSounds: Pair<AudioBuffer> | null = null
+  private previewSound: AudioBuffer | null = null
   private lastUpdate = 0
-  private air!: GainNode
-  private airFilter!: BiquadFilterNode
-  /** Depth of the slow left-right drift. Zero keeps the drone centred. */
-  private droneWidths: { side: number; node: GainNode }[] = []
-  private airLeft!: StereoPannerNode
-  private airRight!: StereoPannerNode
-  private airLeftLevel!: GainNode
-  private airRightLevel!: GainNode
-  private noiseSamples: Float32Array<ArrayBuffer>[]
-  private noise!: AudioBuffer
-  private headphones: boolean
   private playing = false
   private muted = false
+  private headphones: boolean
   private phone: boolean
 
   constructor(headphones: boolean, phone: boolean) {
     this.headphones = headphones
     this.phone = phone
-    this.noiseSamples = [createNoise(), createNoise()]
+
+    // Without this, the iPhone silent switch mutes the whole page.
+    const { audioSession } = navigator as Navigator & { audioSession?: { type: string } }
+    if (audioSession) audioSession.type = 'playback'
+
+    const context = new AudioContext({ latencyHint: LATENCY })
+    this.context = context
+    this.master = this.gain(0, context.destination)
+
+    this.filter = context.createBiquadFilter()
+    this.filter.type = 'lowpass'
+    this.filter.frequency.value = 260
+    this.filter.connect(this.master)
+    this.droneLevels = { center: this.gain(0, this.filter), wide: this.gain(0, this.filter) }
+
+    this.air = this.gain(0, this.master)
+    this.airFilter = context.createBiquadFilter()
+    this.airFilter.type = 'bandpass'
+    this.airFilter.Q.value = 0.7
+    this.airFilter.connect(this.air)
+    this.airLevels = {
+      center: this.gain(headphones ? 0 : 1, this.airFilter),
+      wide: this.gain(headphones ? 1 : 0, this.airFilter),
+    }
+    this.addAir()
+    if (phone) this.addPhoneTones()
+
+    this.load().catch((error: unknown) => console.error('Could not prepare the sound', error))
   }
 
-  /** Builds everything ahead of the first tap landing, so starting has no hitch. */
-  prepare() {
-    if (!this.context) this.build()
-  }
-
-  /** Must be called from a user gesture, or browsers keep the audio silent. */
+  /** Browsers hold the sound back until the first tap or key press: see wake. */
   start() {
     this.playing = true
-    if (!this.context) this.build()
-    void this.context!.resume()
+    this.wake()
     this.applyVolume(this.phone ? 3.6 : 2.5)
   }
 
@@ -81,16 +90,20 @@ export class Soundscape {
 
   /** Goes quiet with the page, or a phone would keep droning in a pocket. */
   pause() {
-    void this.context?.suspend()
+    void this.context.suspend()
   }
 
-  /** Phones stop audio after a lock, a call or an app switch. This restarts it. */
+  /**
+   * Starts sound that is being held back. Browsers block it before the first
+   * tap, and phones stop it after a lock, a call or an app switch.
+   */
   wake() {
-    if (!this.context || this.context.state === 'running') return
+    const { state, currentTime } = this.context
+    if (state === 'running' || state === 'closed') return
     if (this.playing) {
-      // Fade back in instead of jumping to full volume.
-      this.master.gain.cancelScheduledValues(this.context.currentTime)
-      this.master.gain.setValueAtTime(0, this.context.currentTime)
+      // Fade in instead of jumping to full volume.
+      this.master.gain.cancelScheduledValues(currentTime)
+      this.master.gain.setValueAtTime(0, currentTime)
       this.applyVolume(2.5)
     }
     void this.context.resume()
@@ -103,20 +116,16 @@ export class Soundscape {
 
   setHeadphones(headphones: boolean) {
     this.headphones = headphones
-    this.applyHeadphones(0.4)
+    this.applyDroneWidth(0.4)
   }
 
-  /** A note in the left ear, then the right. Needs a user gesture, like start. */
   previewHeadphones() {
-    if (this.muted) return
-    if (!this.context) this.build()
-    void this.context!.resume()
-    this.chimeNote(CHIME_NOTES[0], 0.05, 0.05, -1)
-    this.chimeNote(CHIME_NOTES[1], 0.4, 0.05, 1)
+    this.wake()
+    this.play(this.previewSound)
   }
 
   update(breath: Breath, exhaling: boolean) {
-    if (!this.context || !this.playing) return
+    if (!this.playing) return
     const now = this.context.currentTime
     if (now - this.lastUpdate < UPDATE_INTERVAL) return
     this.lastUpdate = now
@@ -126,203 +135,94 @@ export class Soundscape {
     this.airFilter.frequency.setTargetAtTime(exhaling ? 520 : 900, now, 0.4)
 
     // Breathing in draws the air to the middle, breathing out spreads it wide.
+    // The two noises are unrelated, so this blend keeps the loudness level.
     const width = this.headphones ? 1 - breath.charge * 0.8 : 0
-    this.airLeft.pan.setTargetAtTime(-width, now, 0.3)
-    this.airRight.pan.setTargetAtTime(width, now, 0.3)
+    this.airLevels.wide.gain.setTargetAtTime(width, now, 0.3)
+    this.airLevels.center.gain.setTargetAtTime(Math.sqrt(1 - width * width), now, 0.3)
   }
 
-  /** A soft low swell under a rising chime. */
   shatter() {
-    if (!this.context || this.muted) return
-    const context = this.context
-    const { currentTime } = context
-    const boom = context.createOscillator()
-    const boomGain = context.createGain()
-    boom.frequency.setValueAtTime(96, currentTime)
-    boom.frequency.exponentialRampToValueAtTime(38, currentTime + 1.6)
-    boomGain.gain.setValueAtTime(0, currentTime)
-    boomGain.gain.linearRampToValueAtTime(0.22, currentTime + 0.08)
-    boomGain.gain.exponentialRampToValueAtTime(0.0001, currentTime + 2.6)
-    boom.connect(boomGain).connect(context.destination)
-    boom.start(currentTime)
-    boom.stop(currentTime + 2.7)
-
-    CHIME_NOTES.forEach((frequency, i) => {
-      const pan = this.headphones ? CHIME_PANS[i] : 0
-      this.chimeNote(frequency, i * 0.22, 0.07 / (i + 1), pan)
-    })
-    if (this.headphones) this.flyPasts()
+    if (this.shatterSounds) {
+      this.play(this.headphones ? this.shatterSounds.wide : this.shatterSounds.center)
+    }
   }
 
   dispose() {
-    void this.context?.close()
-    this.context = null
+    void this.context.close()
   }
 
-  private chimeNote(frequency: number, delay: number, volume: number, pan: number) {
-    const context = this.context!
-    const at = context.currentTime + delay
-    const osc = context.createOscillator()
-    const gain = context.createGain()
-    const panner = context.createStereoPanner()
-    osc.frequency.value = frequency
-    panner.pan.value = pan
-    gain.gain.setValueAtTime(0, at)
-    gain.gain.linearRampToValueAtTime(volume * CENTER_GAIN, at + (this.phone ? 0.12 : 0.02))
-    gain.gain.exponentialRampToValueAtTime(0.0001, at + 4)
-    osc.connect(gain).connect(panner).connect(context.destination)
-    osc.start(at)
-    osc.stop(at + 4.1)
+  private async load() {
+    const [center, wide] = await Promise.all([renderDrone(false), renderDrone(true)])
+    if (this.context.state === 'closed') return
+    // Started together, so switching between them is only a crossfade.
+    const at = this.context.currentTime + 0.05
+    this.loop(center, this.droneLevels.center, at)
+    this.loop(wide, this.droneLevels.wide, at)
+    this.applyDroneWidth(0.8)
+
+    const [shatterCenter, shatterWide, preview] = await Promise.all([
+      renderShatter(false, this.phone),
+      renderShatter(true, this.phone),
+      renderPreview(this.phone),
+    ])
+    this.shatterSounds = { center: shatterCenter, wide: shatterWide }
+    this.previewSound = preview
   }
 
-  /** Short gusts that sweep from one ear to the other, like debris going by. */
-  private flyPasts() {
-    const context = this.context!
-    for (let i = 0; i < 7; i++) {
-      const at = context.currentTime + 0.05 + i * 0.24 + Math.random() * 0.12
-      const length = 0.7 + Math.random() * 0.7
-      const from = i % 2 === 0 ? -1 : 1
-      const source = context.createBufferSource()
-      const filter = context.createBiquadFilter()
-      const gain = context.createGain()
-      const panner = context.createStereoPanner()
-      source.buffer = this.noise
-      filter.type = 'bandpass'
-      filter.Q.value = 1.4
-      // Falling pitch, as when something passes and moves away.
-      const pitch = 700 + Math.random() * 900
-      filter.frequency.setValueAtTime(pitch, at)
-      filter.frequency.exponentialRampToValueAtTime(pitch * 0.35, at + length)
-      gain.gain.setValueAtTime(0, at)
-      gain.gain.linearRampToValueAtTime((this.phone ? 0.08 : 0.13) * (1 - i * 0.1), at + length * 0.4)
-      gain.gain.linearRampToValueAtTime(0, at + length)
-      panner.pan.setValueAtTime(from, at)
-      panner.pan.linearRampToValueAtTime(-from, at + length)
-      source.connect(filter).connect(gain).connect(panner).connect(context.destination)
-      source.start(at, Math.random() * 1.5)
-      source.stop(at + length)
-    }
+  private play(sound: AudioBuffer | null) {
+    if (!sound || this.muted) return
+    const source = this.context.createBufferSource()
+    source.buffer = sound
+    source.connect(this.context.destination)
+    source.start()
   }
 
-  private applyHeadphones(seconds: number) {
-    if (!this.context) return
+  private loop(buffer: AudioBuffer, destination: AudioNode, at = 0) {
+    const source = this.context.createBufferSource()
+    source.buffer = buffer
+    source.loop = true
+    source.connect(destination)
+    source.start(at)
+  }
+
+  private gain(value: number, destination: AudioNode) {
+    const node = this.context.createGain()
+    node.gain.value = value
+    node.connect(destination)
+    return node
+  }
+
+  private applyDroneWidth(seconds: number) {
     const now = this.context.currentTime
-    const on = this.headphones
-    for (const { side, node } of this.droneWidths) {
-      node.gain.setTargetAtTime(on ? side * DRONE_WIDTH : 0, now, seconds)
-    }
-    // Two unrelated noises at unit level are as loud as one at CENTER_GAIN.
-    this.airLeftLevel.gain.setTargetAtTime(on ? 1 : CENTER_GAIN, now, seconds)
-    this.airRightLevel.gain.setTargetAtTime(on ? 1 : 0, now, seconds)
+    this.droneLevels.center.gain.setTargetAtTime(this.headphones ? 0 : 1, now, seconds)
+    this.droneLevels.wide.gain.setTargetAtTime(this.headphones ? 1 : 0, now, seconds)
   }
 
   private applyVolume(seconds: number) {
-    if (!this.context) return
     const target = this.playing && !this.muted ? 1 : 0
     this.master.gain.setTargetAtTime(target, this.context.currentTime, seconds / 3)
   }
 
-  private build() {
-    // Without this, the iPhone silent switch mutes the whole page.
-    const { audioSession } = navigator as Navigator & { audioSession?: { type: string } }
-    if (audioSession) audioSession.type = 'playback'
-
-    // The default buffer is tiny, and phones drop out while drawing the scene.
-    const context = new AudioContext({ latencyHint: this.phone ? 'balanced' : 'interactive' })
-    this.context = context
-
-    this.master = context.createGain()
-    this.master.gain.value = 0
-    this.master.connect(context.destination)
-
-    this.filter = context.createBiquadFilter()
-    this.filter.type = 'lowpass'
-    this.filter.frequency.value = 260
-    this.filter.connect(this.master)
-
-    this.droneWidths = []
-    DRONE_NOTES.forEach((frequency, i) => {
-      this.addVoice(context, frequency, 0.07 / (1 + i * 0.6), 0.035 + i * 0.013, this.filter)
-    })
-    if (this.phone) this.addPhoneTones(context)
-
-    this.airFilter = context.createBiquadFilter()
-    this.airFilter.type = 'bandpass'
-    this.airFilter.Q.value = 0.7
-    this.air = context.createGain()
-    this.air.gain.value = 0
-    this.airFilter.connect(this.air).connect(this.master)
-
-    this.noise = this.noiseBuffer(context, this.noiseSamples[0])
-    ;[this.airLeftLevel, this.airLeft] = this.createAir(context, this.noise)
-    ;[this.airRightLevel, this.airRight] = this.createAir(
-      context,
-      this.noiseBuffer(context, this.noiseSamples[1]),
-    )
-    this.airLeftLevel.gain.value = CENTER_GAIN
-    this.airRightLevel.gain.value = 0
-    this.applyHeadphones(0.01)
-  }
-
-  private addPhoneTones(context: AudioContext) {
-    const tones = context.createGain()
-    tones.gain.value = 0.7
-    tones.connect(this.master)
-    this.phoneTones = tones
-    PHONE_NOTES.forEach((frequency, i) => {
-      const osc = context.createOscillator()
-      const level = context.createGain()
-      osc.frequency.value = frequency
-      level.gain.value = 0.05 / (1 + i * 0.5)
-      osc.connect(level).connect(tones)
-      osc.start()
-    })
-  }
-
-  private addVoice(
-    context: AudioContext,
-    frequency: number,
-    volume: number,
-    driftRate: number,
-    destination: AudioNode,
-  ) {
-    // Each voice drifts at its own pace, so the drone never settles in place.
-    const drift = context.createOscillator()
-    drift.frequency.value = driftRate
-    drift.start()
-
-    // The two halves of a voice always sit on opposite sides.
-    for (const side of [-1, 1]) {
-      const osc = context.createOscillator()
-      osc.type = 'triangle'
-      osc.frequency.value = frequency
-      osc.detune.value = side * 5
-      const level = context.createGain()
-      level.gain.value = volume * CENTER_GAIN
-      const panner = context.createStereoPanner()
-      const width = context.createGain()
-      width.gain.value = 0
-      this.droneWidths.push({ side, node: width })
-      drift.connect(width).connect(panner.pan)
-      osc.connect(level).connect(panner).connect(destination)
-      osc.start()
-    }
-  }
-
-  private noiseBuffer(context: AudioContext, samples: Float32Array<ArrayBuffer>) {
-    const buffer = context.createBuffer(1, samples.length, NOISE_RATE)
-    buffer.copyToChannel(samples, 0)
-    return buffer
-  }
-
-  private createAir(context: AudioContext, noise: AudioBuffer): [GainNode, StereoPannerNode] {
-    const source = context.createBufferSource()
-    source.buffer = noise
+  private addAir() {
+    const stereo = createNoise(this.context)
+    const mono = this.context.createBuffer(1, stereo.length, stereo.sampleRate)
+    mono.copyToChannel(stereo.getChannelData(0), 0)
+    this.loop(mono, this.airLevels.center)
+    // Offset, so the centred noise isn't the same as the left ear's.
+    const source = this.context.createBufferSource()
+    source.buffer = stereo
     source.loop = true
-    const level = context.createGain()
-    const panner = context.createStereoPanner()
-    source.connect(level).connect(panner).connect(this.airFilter)
-    source.start()
-    return [level, panner]
+    source.connect(this.airLevels.wide)
+    source.start(0, 1.5)
+  }
+
+  private addPhoneTones() {
+    this.phoneTones = this.gain(0.7, this.master)
+    PHONE_NOTES.forEach((frequency, i) => {
+      const osc = this.context.createOscillator()
+      osc.frequency.value = frequency
+      osc.connect(this.gain(0.05 / (1 + i * 0.5), this.phoneTones!))
+      osc.start()
+    })
   }
 }
