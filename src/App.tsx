@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Soundscape } from './audio/soundscape'
 import {
+  HeadphoneSwitch,
   HoldSurface,
   PillButton,
   SkyCount,
@@ -61,6 +62,8 @@ export default function App() {
   const [line, setLine] = useState('')
   const [guided, setGuided] = useState(false)
   const [muted, setMuted] = useState(loadMuted)
+  // Asked on every visit, never saved: the answer changes with what is plugged in.
+  const [headphones, setHeadphones] = useState(false)
   const [stars, setStars] = useState(loadSky)
   const [radius, setRadius] = useState(() => orbRadiusPx(window.innerWidth, window.innerHeight))
   const [webgl, setWebgl] = useState(true)
@@ -249,6 +252,13 @@ export default function App() {
     holdSurface.current?.focus()
   }
 
+  const toggleHeadphones = () => {
+    const next = !headphones
+    setHeadphones(next)
+    sound.current?.setHeadphones(next)
+    if (next) sound.current?.previewHeadphones()
+  }
+
   const toggleMuted = () => {
     const next = !muted
     setMuted(next)
@@ -281,23 +291,7 @@ export default function App() {
           leaving={phase === 'gather'}
           onAction={start}
         >
-          <p className="mt-3 flex items-center gap-2 text-base text-mist">
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 24 24"
-              className="size-4.5 shrink-0"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M4 15v-3a8 8 0 0 1 16 0v3" />
-              <rect x="3" y="14" width="4" height="6" rx="1.5" />
-              <rect x="17" y="14" width="4" height="6" rx="1.5" />
-            </svg>
-            Best with headphones
-          </p>
+          <HeadphoneSwitch on={headphones} onToggle={toggleHeadphones} />
         </TitleCard>
       )}
 
@@ -366,6 +360,7 @@ export default function App() {
           <button type="button" className="quiet-button" onClick={() => goTo('rest')}>
             Just look at the sky
           </button>
+          <HeadphoneSwitch on={headphones} onToggle={toggleHeadphones} />
         </TitleCard>
       )}
 

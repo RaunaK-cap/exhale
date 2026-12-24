@@ -198,3 +198,34 @@ export function PillButton({ onClick, children }: { onClick: () => void; childre
     </button>
   )
 }
+
+/**
+ * Browsers only reveal which audio device is in use after granting microphone
+ * access, so headphones can't be detected quietly. We ask instead.
+ */
+export function HeadphoneSwitch({ on, onToggle }: { on: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      className="quiet-button flex items-center gap-2 text-base aria-pressed:text-accent"
+      onClick={onToggle}
+    >
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 24 24"
+        className="size-4.5 shrink-0"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M4 15v-3a8 8 0 0 1 16 0v3" />
+        <rect x="3" y="14" width="4" height="6" rx="1.5" />
+        <rect x="17" y="14" width="4" height="6" rx="1.5" />
+      </svg>
+      {on ? 'Headphone sound is on' : 'Tap if you’re on headphones'}
+    </button>
+  )
+}
