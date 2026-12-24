@@ -193,6 +193,8 @@ export default function App() {
     }
     // iPhones may only allow the restart from a touch, so any touch tries again.
     const wake = () => soundscape.wake()
+    const prepare = () => soundscape.prepare()
+    window.addEventListener('pointerdown', prepare, { once: true })
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('pointerup', wake)
     window.addEventListener('keydown', wake)
@@ -204,6 +206,7 @@ export default function App() {
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('blur', release)
       document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pointerdown', prepare)
       window.removeEventListener('pointerup', wake)
       window.removeEventListener('keydown', wake)
       scene.current?.dispose()
