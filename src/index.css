@@ -1,0 +1,58 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/newsreader/index.css';
+
+@theme {
+  --font-serif: 'Newsreader Variable', Georgia, serif;
+  --color-ink: #060a16;
+  --color-cream: #fff3e2;
+  --color-mist: #a9b6cc;
+  /* Replaced per page load by the theme in lib/themes.ts. */
+  --color-accent: #ffa36b;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  overflow: hidden;
+  background: var(--color-ink);
+  color: var(--color-cream);
+  font-family: var(--font-serif);
+  -webkit-font-smoothing: antialiased;
+}
+
+@layer base {
+  :focus-visible {
+    outline: 1px solid var(--color-accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+}
+
+@utility quiet-button {
+  cursor: pointer;
+  padding: 0.625rem 0.75rem;
+  color: var(--color-mist);
+  transition: color 200ms;
+  &:hover {
+    color: var(--color-cream);
+  }
+}
+
+/* Quiets the dust right behind the words so they stay readable. */
+@utility dust-shade {
+  background: radial-gradient(closest-side, rgb(6 10 22 / 0.75), rgb(6 10 22 / 0.45) 55%, transparent);
+}
+
+@utility fade-in {
+  animation: fade-in 1.2s ease-out both;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
