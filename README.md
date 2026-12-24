@@ -5,8 +5,8 @@ Press start and drifting dust gathers into the orb. Hold to breathe in, let go t
 to dust and wears holes in the orb. On the last one the orb shatters and scatters
 across the page, leaving one star in your sky, and drifts there until you start again.
 
-The words are never stored or sent anywhere. Only star positions, the sound
-setting and the last colour theme are kept, in `localStorage`.
+The words are never stored or sent anywhere. Only star positions and the last
+colour theme are kept, in `localStorage`.
 
 ```sh
 bun install

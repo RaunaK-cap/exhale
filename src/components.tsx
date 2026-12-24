@@ -201,7 +201,8 @@ export function PillButton({ onClick, children }: { onClick: () => void; childre
 
 /**
  * Browsers only reveal which audio device is in use after granting microphone
- * access, so headphones can't be detected quietly. We ask instead.
+ * access, so headphones can't be detected quietly. Stereo starts on, and anyone
+ * on speakers can turn it off.
  */
 export function HeadphoneSwitch({ on, onToggle }: { on: boolean; onToggle: () => void }) {
   return (
@@ -225,7 +226,7 @@ export function HeadphoneSwitch({ on, onToggle }: { on: boolean; onToggle: () =>
         <rect x="3" y="14" width="4" height="6" rx="1.5" />
         <rect x="17" y="14" width="4" height="6" rx="1.5" />
       </svg>
-      {on ? 'Headphone sound is on' : 'Tap if you’re on headphones'}
+      Use headphones · Stereo {on ? 'on' : 'off'}
     </button>
   )
 }

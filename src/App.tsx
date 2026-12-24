@@ -34,7 +34,7 @@ type Phase = 'intro' | 'gather' | 'write' | 'support' | 'breathe' | 'shatter' | 
 const theme = themeForVisit()
 document.documentElement.style.setProperty('--color-accent', theme.accent)
 
-const MUTED_KEY = 'exhale:muted'
+const HEADPHONES_BY_DEFAULT = true
 
 const CUES: Record<Cue, string> = {
   ready: 'Press and hold to breathe in',
@@ -45,14 +45,6 @@ const CUES: Record<Cue, string> = {
 
 const vibrate = (pattern: number | number[]) => navigator.vibrate?.(pattern)
 
-function loadMuted() {
-  try {
-    return localStorage.getItem(MUTED_KEY) === '1'
-  } catch {
-    return false
-  }
-}
-
 export default function App() {
   const [phase, setPhase] = useState<Phase>('intro')
   /** The screen the current gather started from, so its words can fade out. */
@@ -61,9 +53,9 @@ export default function App() {
   const [cue, setCue] = useState<Cue>('ready')
   const [line, setLine] = useState('')
   const [guided, setGuided] = useState(false)
-  const [muted, setMuted] = useState(loadMuted)
-  // Asked on every visit, never saved: the answer changes with what is plugged in.
-  const [headphones, setHeadphones] = useState(false)
+  const [muted, setMuted] = useState(false)
+  // Never saved: the answer changes with what is plugged in.
+  const [headphones, setHeadphones] = useState(HEADPHONES_BY_DEFAULT)
   const [stars, setStars] = useState(loadSky)
   const [radius, setRadius] = useState(() => orbRadiusPx(window.innerWidth, window.innerHeight))
   const [webgl, setWebgl] = useState(true)
@@ -99,7 +91,10 @@ export default function App() {
 
   useEffect(() => {
     const element = container.current!
-    const soundscape = new Soundscape(loadMuted())
+    const soundscape = new Soundscape(
+      HEADPHONES_BY_DEFAULT,
+      window.matchMedia('(pointer: coarse)').matches,
+    )
     sound.current = soundscape
     let disposed = false
     let frame = 0
@@ -192,12 +187,25 @@ export default function App() {
     window.addEventListener('pointermove', onPointerMove)
     window.addEventListener('blur', release)
 
+    const onVisibility = () => {
+      if (document.hidden) soundscape.pause()
+      else soundscape.wake()
+    }
+    // iPhones may only allow the restart from a touch, so any touch tries again.
+    const wake = () => soundscape.wake()
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pointerup', wake)
+    window.addEventListener('keydown', wake)
+
     return () => {
       disposed = true
       cancelAnimationFrame(frame)
       observer.disconnect()
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('blur', release)
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pointerup', wake)
+      window.removeEventListener('keydown', wake)
       scene.current?.dispose()
       scene.current = null
       soundscape.dispose()
@@ -263,11 +271,6 @@ export default function App() {
     const next = !muted
     setMuted(next)
     sound.current?.setMuted(next)
-    try {
-      localStorage.setItem(MUTED_KEY, next ? '1' : '0')
-    } catch {
-      // The choice just won't be remembered.
-    }
   }
 
   const hold = (holding: boolean) => {

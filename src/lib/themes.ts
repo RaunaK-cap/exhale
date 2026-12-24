@@ -71,6 +71,23 @@ export const THEMES: Theme[] = [
       haze: [0.15, 0.11, 0.06],
     },
   },
+  {
+    // Red all the way through: it goes from a dark crimson to a bright, light red.
+    name: 'crimson',
+    accent: '#ff6f6a',
+    start: {
+      deep: [0.075, 0.012, 0.018],
+      body: [0.8, 0.03, 0.06],
+      hot: [1, 0.45, 0.38],
+      haze: [0.15, 0.03, 0.04],
+    },
+    end: {
+      deep: [0.11, 0.025, 0.03],
+      body: [1, 0.2, 0.2],
+      hot: [1, 0.8, 0.77],
+      haze: [0.19, 0.04, 0.05],
+    },
+  },
 ]
 
 /** Any theme except the previous one, so a refresh always looks different. */
